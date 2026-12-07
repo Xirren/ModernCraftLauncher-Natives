@@ -1,0 +1,8 @@
+work/
+dist/
+build/
+*.tar.xz
+*.tar.gz
+*.zip
+*.log
+.DS_Store

@@ -1,0 +1,117 @@
+name: Build & Release JRE 25 (arm64-v8a + x86_64)
+
+on:
+  push:
+    tags:
+      - "jre25-*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. jre25-v1.0.0; leave empty for auto date tag)"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark as Pre-release"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-jre25:
+    name: Build & Slim OpenJDK 25 (${{ matrix.abi }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            fcl_arch: aarch64
+            bin_arch: arm64
+          - abi: x86_64
+            fcl_arch: x86_64
+            bin_arch: x86_64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Clone FCL Android-OpenJDK-Build (Build_JRE_25)
+        run: |
+          source versions.env
+          git clone --depth 1 --branch "$JRE25_BUILD_REF" "$JRE25_BUILD_REPO" openjdk-build
+
+      - name: Cross-compile OpenJDK 25 for Android ${{ matrix.fcl_arch }}
+        working-directory: openjdk-build
+        run: bash "ci_build_arch_${{ matrix.fcl_arch }}.sh"
+
+      - name: Slim & package JRE 25 (${{ matrix.abi }})
+        run: |
+          source versions.env
+          JRE_TAR="$(ls openjdk-build/jre25-*.tar.xz | head -n 1)"
+          JMODS_DIR="$(find openjdk-build/openjdk/build -type d -path '*/images/jmods' | head -n 1)"
+          BUILDJDK_JLINK="$(find openjdk-build/openjdk/build -type f -path '*/buildjdk/jdk/bin/jlink' | head -n 1)"
+          if [[ -n "$BUILDJDK_JLINK" ]]; then
+            export PATH="$(dirname "$BUILDJDK_JLINK"):$PATH"
+          fi
+          echo "Using JRE_TAR=$JRE_TAR"
+          echo "Using JMODS_DIR=$JMODS_DIR"
+          which jlink
+          chmod +x scripts/slim-jre25.sh
+          mkdir -p jre-dist/assets/runtime/java/jre25
+          bash scripts/slim-jre25.sh "$JRE_TAR" "$JMODS_DIR" jre-dist/assets/runtime/java/jre25 "${{ matrix.bin_arch }}" "$JRE25_SLIM_SUFFIX"
+          mkdir -p out-jre25
+          # Store already xz -9e compressed tar.xz files without double-compressing
+          tar -C jre-dist -cf - assets | xz -0 > "out-jre25/mcl-jre25-${{ matrix.abi }}.tar.xz"
+          (cd jre-dist && sha256sum assets/runtime/java/jre25/*) > "out-jre25/JRE25-${{ matrix.abi }}-SHA256SUMS.txt"
+          ls -lh jre-dist/assets/runtime/java/jre25 out-jre25
+
+      - name: Upload JRE 25 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcl-jre25-${{ matrix.abi }}
+          path: out-jre25/*
+
+  release:
+    name: Publish JRE 25 Release
+    needs: [build-jre25]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release metadata
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            if [[ "$TAG" == *-*alpha* || "$TAG" == *-*beta* || "$TAG" == *-*rc* ]]; then PRERELEASE="true"; else PRERELEASE="false"; fi
+          else
+            TAG="${{ inputs.tag }}"
+            if [[ -z "$TAG" ]]; then
+              TAG="jre25-v$(date -u +%Y.%m.%d)"
+            fi
+            PRERELEASE="${{ inputs.prerelease }}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+
+      - name: Download all JRE 25 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: mcl-jre25-*
+          merge-multiple: true
+          path: release-files
+
+      - name: Generate combined checksums
+        run: |
+          cd release-files
+          sha256sum *.tar.xz > RELEASE-SHA256SUMS.txt
+          cat RELEASE-SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ModernCraftLauncher JRE 25 ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          generate_release_notes: true
+          files: release-files/*
