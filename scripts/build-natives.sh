@@ -128,37 +128,18 @@ cmake_build spvc "$SPVC_SRC" \
   -DSPIRV_CROSS_ENABLE_C_API=ON
 install_so "$BUILD_DIR/spvc/libspirv-cross-c-shared.so" "$JNILIBS_OUT"
 
-# 5. shaderc (NDK third_party/shaderc + shaderc_compat.c)
-echo "=== Building shaderc (NDK third_party) ==="
-SHADERC_BUILD="$BUILD_DIR/shaderc"
-mkdir -p "$SHADERC_BUILD"
-"$NDK_BUILD" \
-  NDK_PROJECT_PATH="$SHADERC_BUILD" \
-  APP_BUILD_SCRIPT="$NDK_DIR/sources/third_party/shaderc/Android.mk" \
-  APP_STL=c++_static \
-  APP_ABI="$ANDROID_ABI" \
-  APP_PLATFORM="$ANDROID_PLATFORM" \
-  APP_MODULES="shaderc shaderc_util glslang SPIRV HLSL OGLCompiler OSDependent SPIRV-Tools SPIRV-Tools-opt" \
-  -j"$JOBS"
-
-"$CLANG_BIN" -O2 -fPIC -c "$REPO_ROOT/cmake/shaderc/shaderc_compat.c" -o "$SHADERC_BUILD/shaderc_compat.o"
-OBJ_DIR="$SHADERC_BUILD/obj/local/$ANDROID_ABI"
-"$CLANGXX_BIN" -shared -Wl,-soname,libshaderc.so \
-  -Wl,--whole-archive \
-  "$OBJ_DIR/libshaderc.a" \
-  "$OBJ_DIR/libSPIRV-Tools.a" \
-  "$OBJ_DIR/libSPIRV-Tools-opt.a" \
-  -Wl,--no-whole-archive \
-  "$SHADERC_BUILD/shaderc_compat.o" \
-  "$OBJ_DIR/libshaderc_util.a" \
-  "$OBJ_DIR/libglslang.a" \
-  "$OBJ_DIR/libSPIRV.a" \
-  "$OBJ_DIR/libHLSL.a" \
-  "$OBJ_DIR/libOGLCompiler.a" \
-  "$OBJ_DIR/libOSDependent.a" \
-  -static-libstdc++ -lm -ldl -Wl,--gc-sections \
-  -o "$SHADERC_BUILD/libshaderc.so"
-install_so "$SHADERC_BUILD/libshaderc.so" "$JNILIBS_OUT"
+# 5. shaderc (upstream google/shaderc + SPIRV-Tools C API + reducer/fuzzer stubs)
+SHADERC_SRC="$(ensure_repo shaderc "$SHADERC_REPO" "$SHADERC_REF")"
+GLSLANG_SRC="$(ensure_repo glslang "$SHADERC_GLSLANG_REPO" "$SHADERC_GLSLANG_REF")"
+SPVT_SRC="$(ensure_repo spirv-tools "$SHADERC_SPIRV_TOOLS_REPO" "$SHADERC_SPIRV_TOOLS_REF")"
+SPVH_SRC="$(ensure_repo spirv-headers "$SHADERC_SPIRV_HEADERS_REPO" "$SHADERC_SPIRV_HEADERS_REF")"
+cmake_build shaderc "$REPO_ROOT/cmake/shaderc" \
+  -DANDROID_STL=c++_static \
+  -DSHADERC_ROOT="$SHADERC_SRC" \
+  -DSHADERC_GLSLANG_DIR="$GLSLANG_SRC" \
+  -DSHADERC_SPIRV_TOOLS_DIR="$SPVT_SRC" \
+  -DSHADERC_SPIRV_HEADERS_DIR="$SPVH_SRC"
+install_so "$BUILD_DIR/shaderc/libshaderc.so" "$JNILIBS_OUT"
 
 # 6. LWJGL 3.4.3
 LWJGL_SRC="$(ensure_repo lwjgl3 "$LWJGL_REPO" "$LWJGL_REF")"

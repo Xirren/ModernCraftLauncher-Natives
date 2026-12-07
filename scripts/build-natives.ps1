@@ -91,13 +91,21 @@ function Ensure-Repo([string]$Name, [string]$Url, [string]$Ref) {
     $dest = Join-Path $SrcDir $Name
     if (-not (Test-Path $dest)) {
         Write-Host "[src] Cloning $Name ($Ref) from $Url ..."
-        & git clone --depth 1 --branch $Ref $Url $dest 2>&1 | Out-Host
-        if ($LASTEXITCODE -ne 0) {
-            if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
-            & git clone $Url $dest 2>&1 | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw "git clone failed for $Name" }
-            & git -C $dest checkout $Ref 2>&1 | Out-Host
-            if ($LASTEXITCODE -ne 0) { throw "git checkout $Ref failed for $Name" }
+        $prevEap = $ErrorActionPreference
+        try {
+            # In Windows PowerShell 5.1, git writes normal progress to stderr which triggers
+            # a terminating NativeCommandError when combined with 2>&1 and ErrorActionPreference=Stop.
+            $ErrorActionPreference = "Continue"
+            & git clone --depth 1 --branch $Ref $Url $dest 2>&1 | Out-Host
+            if ($LASTEXITCODE -ne 0) {
+                if (Test-Path $dest) { Remove-Item -Recurse -Force $dest }
+                & git clone $Url $dest 2>&1 | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw "git clone failed for $Name" }
+                & git -C $dest checkout $Ref 2>&1 | Out-Host
+                if ($LASTEXITCODE -ne 0) { throw "git checkout $Ref failed for $Name" }
+            }
+        } finally {
+            $ErrorActionPreference = $prevEap
         }
     } else {
         Write-Host "[src] Using existing $dest"
@@ -203,47 +211,28 @@ if (Should-Build "spvc") {
     Install-StrippedSo (Join-Path $b "libspirv-cross-c-shared.so") $JniLibsOut
 }
 
-# 5. shaderc (NDK third_party/shaderc + shaderc_compat.c)
+# 5. shaderc (upstream google/shaderc + SPIRV-Tools C API + reducer/fuzzer stubs)
 if (Should-Build "shaderc") {
-    Write-Host "`n=== Building shaderc (NDK third_party) ==="
-    $shadercBuild = Join-Path $BuildDir "shaderc"
-    New-Item -ItemType Directory -Force -Path $shadercBuild | Out-Null
-    $ndkShadercMk = Join-Path $NdkDir "sources\third_party\shaderc\Android.mk"
-    & $NdkBuildCmd `
-        "NDK_PROJECT_PATH=$shadercBuild" `
-        "APP_BUILD_SCRIPT=$ndkShadercMk" `
-        "APP_STL=c++_static" `
-        "APP_ABI=$ABI" `
-        "APP_PLATFORM=$PLATFORM" `
-        "APP_MODULES=shaderc shaderc_util glslang SPIRV HLSL OGLCompiler OSDependent SPIRV-Tools SPIRV-Tools-opt" `
-        "-j$Jobs"
-    if ($LASTEXITCODE -ne 0) { throw "ndk-build failed for shaderc" }
+    $shadercSrc = Ensure-Repo "shaderc" $Versions["SHADERC_REPO"] $Versions["SHADERC_REF"]
+    $glslangSrc = Ensure-Repo "glslang" $Versions["SHADERC_GLSLANG_REPO"] $Versions["SHADERC_GLSLANG_REF"]
+    $spvtSrc = Ensure-Repo "spirv-tools" $Versions["SHADERC_SPIRV_TOOLS_REPO"] $Versions["SHADERC_SPIRV_TOOLS_REF"]
+    $spvhSrc = Ensure-Repo "spirv-headers" $Versions["SHADERC_SPIRV_HEADERS_REPO"] $Versions["SHADERC_SPIRV_HEADERS_REF"]
 
-    $compatSrc = Join-Path $RepoRoot "cmake\shaderc\shaderc_compat.c"
-    $compatObj = Join-Path $shadercBuild "shaderc_compat.o"
-    & $ClangBin "--target=$AndroidTarget" "--sysroot=$LlvmSysroot" "-resource-dir" $ClangResourceDir -O2 -fPIC -c $compatSrc -o $compatObj
-    if ($LASTEXITCODE -ne 0) { throw "clang failed for shaderc_compat.c" }
-
-    $objDir = Join-Path $shadercBuild "obj\local\$ABI"
-    $outSo = Join-Path $shadercBuild "libshaderc.so"
-    & $ClangxxBin "--target=$AndroidTarget" "--sysroot=$LlvmSysroot" "-resource-dir" $ClangResourceDir "-fuse-ld=lld" -shared "-Wl,-soname,libshaderc.so" `
-        "-Wl,--whole-archive" `
-        (Join-Path $objDir "libshaderc.a") `
-        (Join-Path $objDir "libSPIRV-Tools.a") `
-        (Join-Path $objDir "libSPIRV-Tools-opt.a") `
-        "-Wl,--no-whole-archive" `
-        $compatObj `
-        (Join-Path $objDir "libshaderc_util.a") `
-        (Join-Path $objDir "libglslang.a") `
-        (Join-Path $objDir "libSPIRV.a") `
-        (Join-Path $objDir "libHLSL.a") `
-        (Join-Path $objDir "libOGLCompiler.a") `
-        (Join-Path $objDir "libOSDependent.a") `
-        -static-libstdc++ -lm -ldl "-Wl,--gc-sections" `
-        -o $outSo
-    if ($LASTEXITCODE -ne 0) { throw "clang++ link failed for libshaderc.so" }
-
-    Install-StrippedSo $outSo $JniLibsOut
+    $pyExe = (Get-Command python, python3 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Source -notlike "*\WindowsApps\*" } |
+        Select-Object -First 1).Source
+    $shadercCmakeArgs = @(
+        "-DANDROID_STL=c++_static",
+        "-DSHADERC_ROOT=$($shadercSrc.Replace('\','/'))",
+        "-DSHADERC_GLSLANG_DIR=$($glslangSrc.Replace('\','/'))",
+        "-DSHADERC_SPIRV_TOOLS_DIR=$($spvtSrc.Replace('\','/'))",
+        "-DSHADERC_SPIRV_HEADERS_DIR=$($spvhSrc.Replace('\','/'))"
+    )
+    if ($pyExe) {
+        $shadercCmakeArgs += "-DPython3_EXECUTABLE=$($pyExe.Replace('\','/'))"
+    }
+    $b = Invoke-CMakeBuild "shaderc" (Join-Path $RepoRoot "cmake\shaderc") $shadercCmakeArgs @("mcl_shaderc")
+    Install-StrippedSo (Join-Path $b "libshaderc.so") $JniLibsOut
 }
 
 # 6. LWJGL 3.4.3 (core, opengl, stb, vma)

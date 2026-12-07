@@ -51,7 +51,7 @@ mkdir -p "$WORK/universal-out/lib"
 for item in "$ORIG_ROOT/lib/"*; do
   base="$(basename "$item")"
   case "$base" in
-    *.so|server|jexec|modules|ct.sym|fonts|jfr|jrt-fs.jar|src.zip) continue ;;
+    *.so|server|jexec|jspawnhelper|modules|ct.sym|fonts|jfr|jrt-fs.jar|src.zip) continue ;;
     *) cp -a "$item" "$WORK/universal-out/lib/" ;;
   esac
 done
@@ -64,21 +64,30 @@ mkdir -p "$WORK/bin-out/lib/server"
 if [[ -f "$ORIG_ROOT/lib/jexec" ]]; then
   cp -a "$ORIG_ROOT/lib/jexec" "$WORK/bin-out/lib/"
 fi
+if [[ -f "$ORIG_ROOT/lib/jspawnhelper" ]]; then
+  cp -a "$ORIG_ROOT/lib/jspawnhelper" "$WORK/bin-out/lib/"
+fi
 cp -a "$ORIG_ROOT/lib/server/"* "$WORK/bin-out/lib/server/"
 
 KEEP_SOS=(
+  libawt.so
+  libawt_headless.so
   libextnet.so
+  libfontmanager.so
   libinstrument.so
   libj2gss.so
   libjaas.so
   libjava.so
+  libjavajpeg.so
   libjawt.so
   libjimage.so
   libjli.so
   libjsig.so
+  liblcms.so
   libmanagement.so
   libmanagement_agent.so
   libmanagement_ext.so
+  libmlib_image.so
   libnet.so
   libnio.so
   libprefs.so
